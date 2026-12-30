@@ -122,6 +122,7 @@ async function logout() {
 const $ = id => document.getElementById(id);
 const esc = s => String(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 let tab = 'vania', data = [], mode, current, before, last = '', seq = 0;
+const cache = {}; // data tiap tab yang sudah pernah dibuka
 
 $('tabs').innerHTML = Object.keys(TABS).map(k => `<button data-k="${k}" onclick="openTab('${k}')">${TABS[k].label}</button>`).join('');
 
@@ -139,7 +140,9 @@ function warna(k, nama) {
   return Object.keys(WARNA).find(w => WARNA[w].split('|').includes(nama)) || '#1c4587';
 }
 function openTab(k) {
-  tab = k; data = []; last = ''; $('q').value = '';
+  tab = k; $('q').value = '';
+  const s = cache[k];
+  data = s ? s.data : []; last = s ? s.sig : '';
   document.querySelectorAll('nav button').forEach(b => b.classList.toggle('on', b.dataset.k === k));
   $('bar').innerHTML = k === 'vania' ? '<button class="main" onclick="openForm(\'add\')">+ Tambah Fidusia Baru</button>'
     : k === 'jasa' ? '<button class="main" onclick="openForm(\'jasa\')">Update Jasa</button>' : '';
@@ -147,7 +150,11 @@ function openTab(k) {
   $('title').textContent = k === 'jasa' ? 'RUNNING JASA TABUNGAN FIDUSIA TB03202609036' : '';
   $('title').className = k === 'jasa' ? 'c' : 'l';
   $('head').innerHTML = '<tr>' + TABS[k].cols.map(c => `<th style="background:${warna(k, c[0])}">${c[0]}</th>`).join('') + (k === 'vania' ? '<th>Aksi</th>' : '') + '</tr>';
-  load();
+  if (!s) return load();
+  // Tampilkan data tersimpan, lalu cek perubahan di belakang layar
+  if (k === 'rekap') $('title').textContent = s.title;
+  render();
+  load(true);
 }
 function message(t) { $('body').innerHTML = `<tr><td colspan="30">${esc(t)}</td></tr>`; }
 function load(silent) {
@@ -158,6 +165,7 @@ function load(silent) {
     const sig = JSON.stringify(res);
     if (sig === last) return;
     last = sig; data = res.rows;
+    cache[k] = {sig, data, title: res.title};
     if (k === 'rekap') $('title').textContent = res.title;
     if (!silent && res.missing.length) alert('Kolom tidak ditemukan di sheet: ' + res.missing.join(', '));
     render();
