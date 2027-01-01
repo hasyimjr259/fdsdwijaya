@@ -102,15 +102,17 @@ const num = n => [n,'number'], date = n => [n,'date'], text = n => [n,'text'];
 const FORMS = {
   add: [date('Tgl Kontrak'), text('No PMK'), text('Nama'),
     ...['Pinjaman','Tenor','Nilai Cash','Pokok Hutang','Biaya Sertifikat','Biaya Roya Awal','Biaya Roya Akhir'].map(num),
-    ['STATUS','select',['PENDING','PROSES','LUNAS']]],
+    ['STATUS','select',['PENDING','PROSES','LUNAS']],
+    text('Objek Roya'), date('Tgl Roya')],
   edit: [['STATUS','select',['PROSES','LUNAS','PENDING']], date('Tgl Daftar'), date('Tgl Terima'),
-    text('No Sertifikat Fidusia'), date('Tgl Sertifikat'), text('Objek Roya'), date('Tgl Roya'),
+    text('No Sertifikat Fidusia'), date('Tgl Sertifikat'),
     text('No Sertifikat Roya'), date('Tgl Bayar')],
   jasa: [date('Tanggal'), text('Keterangan'), num('Masuk'), num('Keluar')]
 };
 // GANTI dengan URL aplikasi web Apps Script (berakhiran /exec)
 const API_URL = 'https://script.google.com/macros/s/AKfycbwtCN31wIoh5tf6uqib-dT9FIWvnmXTU8UY6fZ8Vz3WsaDpROMxcvPTX2i-9_oxsFU/exec';
 let token = sessionStorage.getItem('token') || '';
+let role = sessionStorage.getItem('role') || ''; // 'admin' atau 'user'
 async function api(action, args) {
   const res = await fetch(API_URL, {method:'POST', body:JSON.stringify({token, action, args})});
   const out = await res.json();
@@ -153,12 +155,13 @@ function openTab(k) {
   const s = cache[k];
   data = s ? s.data : []; last = s ? s.sig : '';
   document.querySelectorAll('nav button').forEach(b => b.classList.toggle('on', b.dataset.k === k));
-  $('bar').innerHTML = k === 'vania' ? '<button class="main" onclick="openForm(\'add\')">+ Tambah Fidusia Baru</button>'
+  const admin = role === 'admin';
+  $('bar').innerHTML = !admin ? '' : k === 'vania' ? '<button class="main" onclick="openForm(\'add\')">+ Tambah Fidusia Baru</button>'
     : k === 'jasa' ? '<button class="main" onclick="openForm(\'jasa\')">Update Jasa</button>' : '';
   $('bar').innerHTML += '<button class="reload" onclick="load()">⟳ Muat ulang</button><button class="reload" onclick="logout()">Keluar</button>';
   $('title').textContent = k === 'jasa' ? 'RUNNING JASA TABUNGAN FIDUSIA TB03202609036' : '';
   $('title').className = k === 'jasa' ? 'c' : 'l';
-  $('head').innerHTML = '<tr>' + TABS[k].cols.map(c => `<th style="background:${warna(k, c[0])}">${c[0]}</th>`).join('') + (k === 'vania' ? '<th>Aksi</th>' : '') + '</tr>';
+  $('head').innerHTML = '<tr>' + TABS[k].cols.map(c => `<th style="background:${warna(k, c[0])}">${c[0]}</th>`).join('') + (admin && k === 'vania' ? '<th>Aksi</th>' : '') + '</tr>';
   if (!s) return load();
   // Tampilkan data tersimpan, lalu cek perubahan di belakang layar
   if (k === 'rekap') $('title').textContent = s.title;
@@ -183,7 +186,8 @@ function load(silent) {
 }
 const STATUS = {LUNAS:'background:#b10202;color:#ffcfc9', PROSES:'background:#11734b;color:#d4edbc', PENDING:'background:#0a53a8;color:#bfe0f6'};
 function gaya(nama, v) {
-  if (tab === 'adi' || nama.toUpperCase() !== 'STATUS') return '';
+  if (nama.toUpperCase() !== 'STATUS') return '';
+  if (tab === 'adi') return 'font-weight:bold';
   return STATUS[v.trim().toUpperCase()] || '';
 }
 // Atur posisi kolom beku sesuai lebar kolom sebelumnya
@@ -201,21 +205,53 @@ function notif() {
   clearTimeout(timer);
   timer = setTimeout(() => { $('notif').hidden = true; }, 4000);
 }
+const lunas = r => r.v[TABS.vania.cols.findIndex(c => c[0] === 'STATUS')].trim().toUpperCase() === 'LUNAS';
 function render() {
   if (!last) return;
   const words = $('q').value.toLowerCase().split(/\s+/).filter(Boolean);
-  const html = data.map((r, i) => {
+  const baris = data.map((r, i) => {
     const all = r.v.join(' ').toLowerCase();
     if (!words.every(w => all.includes(w))) return '';
     return '<tr>' + r.v.map((v, j) => `<td class="${TABS[tab].cols[j][1]}" style="${gaya(TABS[tab].cols[j][0], v)}">${esc(v)}</td>`).join('')
-      + (tab === 'vania' ? `<td class="c"><button onclick="openForm('edit',${i})">Edit</button></td>` : '') + '</tr>';
-  }).join('');
+      + (role === 'admin' && tab === 'vania' ? `<td class="c">${lunas(r) ? '' : `<button onclick="openForm('edit',${i})">Edit</button>`}</td>` : '') + '</tr>';
+  });
+  // Data terbaru paling atas (hanya tampilan)
+  if (tab !== 'jasa') baris.reverse();
+  const html = baris.join('');
   if (html) $('body').innerHTML = html;
   else message(data.length ? 'Tidak ada data yang cocok.' : 'Belum ada data.');
   beku();
 }
-// Cek perubahan spreadsheet setiap 30 detik
-setInterval(() => { if (!token || document.hidden || $('dlg').open || !last) return; load(true); }, 30000);
+// Cek perubahan semua tab setiap 30 detik
+let busy = false, versi = 0;
+async function sync(diam) {
+  if (!token || busy || document.hidden || $('dlg').open) return;
+  busy = true;
+  const v = versi;
+  try {
+    const req = {};
+    Object.keys(TABS).forEach(k => { req[k] = TABS[k].cols.map(c => c[0]); });
+    const all = await api('getAll', [req]);
+    if (v !== versi) return;
+    let berubah = false;
+    for (const k in all) {
+      const res = all[k];
+      if (res.error) continue;
+      const sig = JSON.stringify(res);
+      if (cache[k] && cache[k].sig === sig) continue;
+      if (cache[k]) berubah = true;
+      cache[k] = {sig, data: res.rows, title: res.title};
+      if (k === tab) {
+        data = res.rows; last = sig;
+        if (k === 'rekap') $('title').textContent = res.title;
+        render();
+      }
+    }
+    if (berubah && !diam) notif();
+  } catch (e) { /* dicoba lagi pada pengecekan berikutnya */ }
+  finally { busy = false; }
+}
+setInterval(() => sync(), 30000);
 function openForm(m, i) {
   mode = m; current = data[i]; before = {};
   $('form').reset();
@@ -246,7 +282,7 @@ $('form').onsubmit = e => {
   if (!fields.length) return alert('Belum ada isian.');
   $('ok').disabled = true;
   api('save', [mode, fields, current && current.row, current ? current.v[1] : ''])
-    .then(() => { $('ok').disabled = false; $('dlg').close(); load(); })
+    .then(() => { $('ok').disabled = false; $('dlg').close(); versi++; load(); sync(true); })
     .catch(err => { $('ok').disabled = false; alert(err.message); });
 };
 $('lform').onsubmit = async e => {
@@ -254,12 +290,14 @@ $('lform').onsubmit = async e => {
   const f = $('lform').elements;
   $('lok').disabled = true; $('lmsg').textContent = '';
   try {
-    token = await api('login', [f.user.value.trim(), f.pass.value]);
+    const akun = await api('login', [f.user.value.trim(), f.pass.value]);
+    token = akun.token; role = akun.role;
     sessionStorage.setItem('token', token);
-    f.pass.value = ''; $('login').close(); openTab(tab);
+    sessionStorage.setItem('role', role);
+    f.pass.value = ''; $('login').close(); openTab(tab); sync(true);
   } catch (err) { $('lmsg').textContent = err.message; }
   $('lok').disabled = false;
 };
-if (token) openTab(tab); else showLogin();
+if (token && role) { openTab(tab); sync(true); } else showLogin();
 </script>
 </body></html>
